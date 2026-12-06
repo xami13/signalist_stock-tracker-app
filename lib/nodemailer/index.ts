@@ -22,6 +22,23 @@ export const transporter = nodemailer.createTransport({
     }
 })
 
+function shouldSendEmail(
+    flagName: 'ENABLE_WELCOME_EMAILS' | 'ENABLE_DAILY_EMAIL_JOBS',
+    label: string,
+): boolean {
+    if (process.env[flagName] !== 'true') {
+        console.info(`[mail] Skipping ${label}: ${flagName} is not enabled.`);
+        return false;
+    }
+
+    if (!process.env.NODEMAILER_EMAIL || !process.env.NODEMAILER_PASSWORD) {
+        console.warn(`[mail] Skipping ${label}: NODEMAILER_EMAIL or NODEMAILER_PASSWORD is missing.`);
+        return false;
+    }
+
+    return true;
+}
+
 type WelcomeEmailParams = {
     email: string;
     name: string;
@@ -29,6 +46,8 @@ type WelcomeEmailParams = {
 };
 
 export const sendWelcomeEmail = async ({ email, name, intro }: WelcomeEmailParams) => {
+    if (!shouldSendEmail('ENABLE_WELCOME_EMAILS', 'welcome email')) return;
+
     const htmlTemplate = WELCOME_EMAIL_TEMPLATE
         .replace('{{name}}', name)
         .replace('{{intro}}', intro);
@@ -48,6 +67,8 @@ export const sendWelcomeEmail = async ({ email, name, intro }: WelcomeEmailParam
 export const sendNewsSummaryEmail = async (
     { email, date, newsContent }: { email: string; date: string; newsContent: string }
 ): Promise<void> => {
+    if (!shouldSendEmail('ENABLE_DAILY_EMAIL_JOBS', 'daily news summary email')) return;
+
     const htmlTemplate = NEWS_SUMMARY_EMAIL_TEMPLATE
         .replace('{{date}}', date)
         .replace('{{newsContent}}', newsContent);
@@ -74,6 +95,8 @@ type PriceAlertEmailParams = {
 };
 
 export async function sendPriceAlertEmail(params: PriceAlertEmailParams): Promise<void> {
+    if (!shouldSendEmail('ENABLE_DAILY_EMAIL_JOBS', 'price alert email')) return;
+
     const template = params.alertType === 'upper'
         ? STOCK_ALERT_UPPER_EMAIL_TEMPLATE
         : STOCK_ALERT_LOWER_EMAIL_TEMPLATE;
@@ -100,6 +123,8 @@ type InactiveReminderEmailParams = {
 };
 
 export async function sendInactiveUserReminderEmail({ email, name }: InactiveReminderEmailParams): Promise<void> {
+    if (!shouldSendEmail('ENABLE_DAILY_EMAIL_JOBS', 'inactive user reminder email')) return;
+
     const dashboardUrl = process.env.NEXT_PUBLIC_APP_URL || process.env.BETTER_AUTH_URL || 'http://localhost:3000';
     const html = replaceTokens(INACTIVE_USER_REMINDER_EMAIL_TEMPLATE, {
         name,

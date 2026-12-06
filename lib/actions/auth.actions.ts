@@ -25,18 +25,24 @@ export const signUpWithEmail = async ({ email, password, fullName, country, inve
 
         if(response) {
             await recordLogin(email);
-            // fire-and-forget so the cookie write on the action response is not blocked on inngest
-            void inngest.send({
-                name: 'app/user.created',
-                data: {
-                    email,
-                    name: fullName,
-                    country,
-                    investmentGoals,
-                    riskTolerance,
-                    preferredIndustry,
-                }
-            }).catch((err) => console.error("inngest send failed", err));
+            const canSendWelcomeEvent =
+                process.env.ENABLE_WELCOME_EMAILS === 'true' &&
+                Boolean(process.env.INNGEST_EVENT_KEY || process.env.INNGEST_DEV);
+
+            if (canSendWelcomeEvent) {
+                // fire-and-forget so the cookie write on the action response is not blocked on inngest
+                void inngest.send({
+                    name: 'app/user.created',
+                    data: {
+                        email,
+                        name: fullName,
+                        country,
+                        investmentGoals,
+                        riskTolerance,
+                        preferredIndustry,
+                    }
+                }).catch((err) => console.error("inngest send failed", err));
+            }
         }
 
         return { success: true, data: response }

@@ -9,7 +9,7 @@ import {
 import {getAllUsersForNewsEmail} from "@/lib/actions/user.actions";
 import {getWatchlistSymbolsByEmail} from "@/lib/actions/watchlist.actions";
 import {getNews, getStockQuote} from "@/lib/actions/finnhub.actions";
-import {formatDateToday} from "@/lib/utils";
+import {getFormattedTodayDate} from "@/lib/utils";
 import {connectToDatabase} from "@/database/mongoose";
 import PriceAlert, {type PriceAlertDocument} from "@/database/models/alert.model";
 
@@ -22,8 +22,16 @@ const frequencyMilliseconds: Record<PriceAlertDocument['frequency'], number> = {
 const safeStepId = (value: unknown) => String(value).replace(/[^a-zA-Z0-9_-]/g, '-');
 
 export const sendSignUpEmail = inngest.createFunction(
-    { id: 'sign-up-email', triggers: [{ event: 'app/user.created' }] },
+    { id: 'sign-up-email', triggers: [{ event: 'app/user.created' }], retries: 0 },
     async ({ event, step }) => {
+        if (process.env.ENABLE_WELCOME_EMAILS !== 'true') {
+            return {
+                success: true,
+                skipped: true,
+                message: 'Welcome emails are disabled (ENABLE_WELCOME_EMAILS !== "true").',
+            };
+        }
+
         const userProfile = `
             - Country: ${event.data.country}
             - Investment goals: ${event.data.investmentGoals}
@@ -69,17 +77,24 @@ export const sendSignUpEmail = inngest.createFunction(
 export const sendDailyNewsSummary = inngest.createFunction(
     {
         id: 'daily-news-summary',
-        // Once a day at 12:00 UTC; throttle prevents duplicate delivery bursts.
+        // Manual event trigger only; scheduled daily cron is disabled.
         triggers: [
             { event: 'app/send.daily.news' },
-            { cron: '0 12 * * *' }, // 12:00 PM UTC daily
         ],
         concurrency: { limit: 1, key: 'daily-news-summary' },
         throttle: { limit: 1, period: '5m', key: 'daily-news-summary' },
-        retries: 3,
+        retries: 0,
     },
 
     async ({ step }) => {
+        if (process.env.ENABLE_DAILY_EMAIL_JOBS !== 'true') {
+            return {
+                success: true,
+                skipped: true,
+                message: 'Daily email jobs are disabled (ENABLE_DAILY_EMAIL_JOBS !== "true").',
+            };
+        }
+
         // Step #1: Get all users for news delivery
         const users = await step.run('get-all-users', getAllUsersForNewsEmail)
 
@@ -138,12 +153,13 @@ export const sendDailyNewsSummary = inngest.createFunction(
         }
 
         // Step #4: Send the resulting email to each user.
+        const formattedDateToday = getFormattedTodayDate();
         await Promise.all(
             userNewsSummaries.map(async ({ user, newsContent }) => {
                 if (!newsContent) return;
 
                 await step.run(`send-news-email-${safeStepId(user.email)}`, () =>
-                    sendNewsSummaryEmail({ email: user.email, date: formatDateToday, newsContent })
+                    sendNewsSummaryEmail({ email: user.email, date: formattedDateToday, newsContent })
                 );
             })
         );
@@ -155,11 +171,22 @@ export const sendDailyNewsSummary = inngest.createFunction(
 export const checkPriceAlerts = inngest.createFunction(
     {
         id: 'check-price-alerts',
-        triggers: [{ cron: '0 12 * * *' }],
+        // Manual event trigger only; scheduled daily cron is disabled.
+        triggers: [{ event: 'app/check.price.alerts' }],
         concurrency: { limit: 1, key: 'check-price-alerts' },
-        retries: 2,
+        retries: 0,
     },
     async ({ step }) => {
+        if (process.env.ENABLE_DAILY_EMAIL_JOBS !== 'true') {
+            return {
+                success: true,
+                skipped: true,
+                checked: 0,
+                sent: 0,
+                message: 'Daily email jobs are disabled (ENABLE_DAILY_EMAIL_JOBS !== "true").',
+            };
+        }
+
         const alerts = await step.run('get-due-price-alerts', async () => {
             await connectToDatabase();
             const now = Date.now();
@@ -251,14 +278,23 @@ export const checkPriceAlerts = inngest.createFunction(
 export const sendInactiveUserReminders = inngest.createFunction(
     {
         id: 'send-inactive-user-reminders',
+        // Manual event trigger only; scheduled daily cron is disabled.
         triggers: [
             { event: 'app/send.inactive.reminders' },
-            { cron: '0 14 * * *' },
         ],
         concurrency: { limit: 1, key: 'inactive-user-reminders' },
-        retries: 2,
+        retries: 0,
     },
     async ({ step }) => {
+        if (process.env.ENABLE_DAILY_EMAIL_JOBS !== 'true') {
+            return {
+                success: true,
+                skipped: true,
+                sent: 0,
+                message: 'Daily email jobs are disabled (ENABLE_DAILY_EMAIL_JOBS !== "true").',
+            };
+        }
+
         const users = await step.run('get-inactive-users', async () => {
             const mongoose = await connectToDatabase();
             const db = mongoose.connection.db;

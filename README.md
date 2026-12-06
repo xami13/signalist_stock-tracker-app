@@ -35,10 +35,10 @@ Stock research, personal watchlists, and AI-powered market emails in one dark, r
 | Personal watchlist | Persistent stocks with quotes, percentage changes, market capitalization, P/E ratios, and news |
 | Alert rules | Create, edit, and delete upper/lower thresholds with minute, hour, or day frequency settings |
 | Authentication | Email/password signup, sign-in, sign-out, and cookie-backed sessions |
-| Welcome emails | AI-personalized introductions based on onboarding preferences |
-| Daily briefings | Scheduled, AI-generated summaries of watchlist-related news delivered through Gmail |
+| Welcome emails | Opt-in AI-personalized introductions based on onboarding preferences (`ENABLE_WELCOME_EMAILS=true`) |
+| Market email jobs | Disabled by default; manual event-only workflows (`ENABLE_DAILY_EMAIL_JOBS=true`) without cron schedules |
 
-> **Implementation status:** Alert rules are saved and editable, but price evaluation and alert notification delivery are not implemented. Application quotes are fetched on server renders/refreshes; there is no application-owned streaming quote service or order execution.
+> **Implementation status:** All scheduled Inngest cron jobs and automated daily emails are **disabled by default** so idle deployments do not trigger recurring runs or send emails. Alert rules are saved and editable in MongoDB; price alert checks, daily news digests, and inactive-user reminders only run when explicitly opted in via `ENABLE_DAILY_EMAIL_JOBS=true` and triggered manually by event. Application quotes are fetched on server renders/refreshes; there is no application-owned streaming quote service or order execution.
 
 ## Technology stack
 
@@ -205,12 +205,11 @@ The action requires a nonempty name and symbol and a finite positive threshold. 
 
 ```mermaid
 flowchart TD
-    signup["app/user.created"] --> profile["Prompt from onboarding preferences"]
+    signup["app/user.created (when ENABLE_WELCOME_EMAILS=true)"] --> profile["Prompt from onboarding preferences"]
     profile --> welcomeAI["Gemini welcome introduction"]
     welcomeAI --> welcome["Welcome HTML template"]
     welcome --> smtp["Nodemailer Gmail transport"]
-    cron["Daily at 12:00 UTC"] --> users["Load users with email and name"]
-    event["app/send.daily.news"] --> users
+    event["Manual event: app/send.daily.news (when ENABLE_DAILY_EMAIL_JOBS=true)"] --> users["Load users with email and name"]
     users --> symbols["Resolve each user's watchlist"]
     symbols --> articles["Fetch up to six news articles per user"]
     articles --> summary["Gemini summarizes each user's news"]
@@ -221,9 +220,11 @@ flowchart TD
     smtp --> inbox["User inbox"]
 ```
 
-The daily function uses cron `0 12 * * *` (**12:00 UTC / 18:00 Asia/Dhaka**), concurrency **1**, a **one-run-per-five-minutes** throttle, and **3 retries**. Each user's AI summary has its own resumable inference step. News preparation errors become an empty article list; AI inference failures skip the affected user's email.
+All scheduled cron triggers are removed and background email workflows are **disabled by default**:
 
-The daily delivery step sends multiple emails together. A partial send failure followed by a retry can resend already-delivered messages; throttling is not per-recipient deduplication. The welcome text fallback handles an empty AI response, not an inference failure.
+- With `ENABLE_WELCOME_EMAILS` and `ENABLE_DAILY_EMAIL_JOBS` unset (default), `/api/inngest` registers zero functions, signups do not publish `app/user.created`, and Nodemailer helpers short-circuit without sending mail.
+- Set `ENABLE_WELCOME_EMAILS=true` to register `sign-up-email` and send welcome emails on new signups.
+- Set `ENABLE_DAILY_EMAIL_JOBS=true` to register the manual event-only workflows (`app/send.daily.news`, `app/check.price.alerts`, `app/send.inactive.reminders`). Each workflow uses concurrency **1** and **0 retries** to avoid retry bursts. News preparation errors become an empty article list; AI inference failures skip the affected user's email.
 
 ## Data model
 
@@ -300,6 +301,10 @@ GEMINI_MODEL=gemini-3.5-flash-lite || your preferred model (ideally fast & light
 NODEMAILER_EMAIL=your-sender@gmail.com
 NODEMAILER_PASSWORD=your-gmail-app-password
 
+# Optional email / Inngest workflow opt-in flags (both default to false)
+ENABLE_WELCOME_EMAILS=false
+ENABLE_DAILY_EMAIL_JOBS=false
+
 # Local Inngest development only
 INNGEST_DEV=1
 ```
@@ -326,7 +331,7 @@ In a second terminal:
 npx inngest-cli dev -u http://localhost:3000/api/inngest
 ```
 
-Open [localhost:8288](http://localhost:8288) and confirm `sign-up-email` and `daily-news-summary` are registered. Signup triggers the welcome job. To exercise the digest manually, send `app/send.daily.news` with an empty data object through the Inngest development dashboard.
+Open [localhost:8288](http://localhost:8288). By default, no functions are registered until you set `ENABLE_WELCOME_EMAILS=true` and/or `ENABLE_DAILY_EMAIL_JOBS=true` in `.env.local` and restart the server. When enabled, signup triggers `sign-up-email`, and you can exercise the news digest, price alerts, or inactive-user reminders manually by sending `app/send.daily.news`, `app/check.price.alerts`, or `app/send.inactive.reminders` with an empty data object through the Inngest development dashboard.
 
 The digest targets all eligible database users, so use a development database and test inboxes. Background emails require a running job runner and valid AI/email credentials.
 
@@ -340,8 +345,10 @@ The digest targets all eligible database users, so use a development database an
 | `NEXT_PUBLIC_FINNHUB_API_KEY` | Finnhub requests | Search, enrichment, news |
 | `GEMINI_API_KEY` | Gemini inference | AI email jobs |
 | `GEMINI_MODEL` | Model override | Optional; defaults to `gemini-2.5-flash-lite` |
-| `NODEMAILER_EMAIL` | Gmail sender | Email delivery |
-| `NODEMAILER_PASSWORD` | Gmail transport credential | Email delivery |
+| `NODEMAILER_EMAIL` | Gmail sender | Email delivery (when opted in) |
+| `NODEMAILER_PASSWORD` | Gmail transport credential | Email delivery (when opted in) |
+| `ENABLE_WELCOME_EMAILS` | Opt-in flag for signup welcome events and emails | Optional; defaults to `false` |
+| `ENABLE_DAILY_EMAIL_JOBS` | Opt-in flag for manual news digest, price alert, and inactive-user email workflows | Optional; defaults to `false` |
 | `INNGEST_DEV` | SDK development mode | Local only; remove in production |
 | `INNGEST_EVENT_KEY` | SDK event publishing credential | Inngest cloud configuration |
 | `INNGEST_SIGNING_KEY` | SDK request verification credential | Inngest cloud configuration |
@@ -415,8 +422,8 @@ Use a Node.js-capable Next.js deployment environment. Authentication, database a
 1. Install dependencies and configure production database, auth, market data, AI, and email credentials.
 2. Set `BETTER_AUTH_URL` to the deployed origin and remove local `INNGEST_DEV` configuration.
 3. Run linting, explicit type checking, and the production build; investigate failures before release.
-4. Deploy and configure Inngest cloud credentials and app synchronization against the deployed `/api/inngest` endpoint.
-5. Verify both functions are registered, then check authentication and controlled email delivery.
+4. Deploy and trigger an Inngest Cloud **Sync** against the deployed `/api/inngest` endpoint so removed or disabled functions and cron schedules are deregistered cleanly.
+5. In Inngest Cloud, archive or delete any stale preview/branch apps so older deployments cannot continue firing legacy cron schedules, then verify authentication and (if opted in) controlled email delivery.
 
 Auth initialization opens the database when its module is imported, so build-time route processing may also need database access. `next/font/google` can require network access at build time. No deployment configuration or CI workflow is included in the tracked project.
 
@@ -429,9 +436,9 @@ Auth initialization opens the database when its module is imported, so build-tim
 | Login does not persist | Auth secret, base URL, browser origin, cookies |
 | Empty search or missing quote fields | Finnhub credentials, symbol support, rate limits; HTTP 429 triggers fallback behavior |
 | Blank TradingView widgets | Embed script access, browser blockers, supported symbols |
-| Missing welcome email | Event delivery, Inngest registration, Gemini inference, Gmail credentials |
+| Missing welcome email | Ensure `ENABLE_WELCOME_EMAILS=true`, event delivery, Inngest registration, Gemini inference, and Gmail credentials |
 | Repeated digest triggers are delayed | Five-minute throttle and concurrency limit |
-| Saved alert never sends | Price evaluation and notifications are not implemented |
+| Daily emails or saved alerts never send | Automated cron schedules are disabled by default; set `ENABLE_DAILY_EMAIL_JOBS=true` and trigger events manually if desired |
 | `test:db` reports a missing module | Restore or implement its missing script |
 | Build passes despite type errors | Run `npx tsc --noEmit`; builds currently ignore them |
 
